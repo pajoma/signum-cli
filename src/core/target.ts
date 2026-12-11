@@ -6,7 +6,8 @@
 import type { Ctx } from "./ctx.ts";
 import { SignumHttp, type ExplainedRequest } from "./http.ts";
 import { renderDocument } from "./output.ts";
-import { loadCredential, type StoredCredential } from "./credentials.ts";
+import { loadCredential, refreshCredential, type StoredCredential } from "./credentials.ts";
+import { DEFAULT_CLIENT_ID, refreshGrantToken } from "./oauth.ts";
 import { NotAuthenticatedError, UsageError } from "./errors.ts";
 import { authHeaderFor } from "./instances.ts";
 
@@ -36,7 +37,7 @@ export function resolveTarget(ctx: Ctx, options: { requireAuth?: boolean } = {})
   if (url === undefined) {
     throw new UsageError("no target application specified", {
       hint:
-        "Pass --url <url>, set SIGNUM_URL, or run `signum auth login --url <url> --with-token`.\n" +
+        "Pass --url <url>, set SIGNUM_URL, or run `signum auth login --url <url>`.\n" +
         "Discovery commands need only a URL — no credentials (see `signum help auth`).",
     });
   }
@@ -68,7 +69,7 @@ export function resolveTarget(ctx: Ctx, options: { requireAuth?: boolean } = {})
       loginHint: {
         url,
         render: (login) =>
-          "Run `" + login + " --with-token`, or set SIGNUM_TOKEN for a\n" +
+          "Run `" + login + "` (or `" + login + " --token`), or set SIGNUM_TOKEN for a\n" +
           "non-interactive run. See `signum help auth`.",
       },
     });
@@ -94,9 +95,39 @@ export function resolveTarget(ctx: Ctx, options: { requireAuth?: boolean } = {})
             ),
         }
       : {}),
+    // An App Grant (`auth login --web`) renews its access token when the App session ends
+    ...(!useEnvToken && credential?.source === "app-grant" && credential.refreshToken !== undefined
+      ? { refresh: () => refreshStoredGrant(url, ctx.io.env, ctx.args.flags.timeoutMs) }
+      : {}),
     env: ctx.io.env,
   });
 
   return { url, credential, tokenSource, http, permissionWarning: stored?.permissionWarning };
+}
+
+/**
+ * A new access token for the stored App Grant, stored with the refresh token the server may have rolled.
+ * Read from the file at the moment of use, so a refresh token another run already replaced is not reused.
+ */
+async function refreshStoredGrant(url: string, env: NodeJS.ProcessEnv, timeoutMs: number | undefined): Promise<string> {
+  const credential = loadCredential(url, env)?.credential;
+  const relogin = {
+    loginHint: {
+      url,
+      render: (login: string) =>
+        "The access was revoked, or the App or the user was deactivated, so a new consent is needed:\n" +
+        "  " + login,
+    },
+  };
+  if (credential?.refreshToken === undefined) throw new NotAuthenticatedError("the App session ended and there is no refresh token", relogin);
+  let tokens;
+  try {
+    tokens = await refreshGrantToken(url, credential.clientId ?? DEFAULT_CLIENT_ID, credential.refreshToken, timeoutMs);
+  } catch (err) {
+    if (err instanceof NotAuthenticatedError) throw new NotAuthenticatedError(`the App session ended and could not be renewed: ${err.message}`, relogin);
+    throw err;
+  }
+  refreshCredential(url, tokens.accessToken, tokens.refreshToken, env);
+  return tokens.accessToken;
 }
 

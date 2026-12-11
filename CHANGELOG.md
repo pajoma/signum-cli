@@ -3,6 +3,30 @@
 Notable changes to signum-cli. Versions are [SemVer](https://semver.org/), and `package.json` is the
 source of truth: a release tag `v<version>` must match it (see the README's release section).
 
+## Unreleased
+
+### Changed
+
+- **`signum auth login` logs in in the browser by default** (below). The token handoff is now
+  `--token`; `--with-token` still works as its older name. A script that pipes a token into a bare
+  `auth login` must add `--token`.
+
+### Added
+
+- **Browser login, `signum auth login`** (STORY-01, REQ-004), for applications with
+  `Signum.Authorization.AppGrants`, which are their own OAuth authorization server. The browser
+  opens the application's consent page, where the user allows signum — possibly with less than
+  their own rights — and it returns to a listener on 127.0.0.1: authorization code with PKCE, as a
+  public client with no secret, endpoints discovered from `.well-known/openid-configuration`. The
+  access token is an ordinary Signum token limited to the App Grant; when the App session ends,
+  any command renews it with the refresh token and retries once. `--consent` shows the consent
+  page again to change what was allowed, `--client-id` names another App than `signum-cli`, and
+  `--no-browser` only prints the address.
+- **`auth logout` revokes an App Grant** in the application (OAuth token revocation, RFC 7009)
+  before forgetting it. A browser-handoff token is still forgotten locally only.
+- `auth status --json` reports the `mechanism` of the stored credential and, for an App Grant,
+  its `clientId`.
+
 ## 0.3.0 — 2026-11-12
 
 Milestone **m2**: writes, all through operations, and the ergonomics around them — many records at

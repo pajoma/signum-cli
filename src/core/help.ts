@@ -138,27 +138,41 @@ export const COMMANDS: CommandSpec[] = [
     subcommands: [
       {
         name: "login",
-        summary: "Store a bearer token handed over from a browser session",
-        usage: "signum auth login --url <url> [--with-token]",
+        summary: "Log in: allow signum in the browser, or (--token) store a token handed over from a browser session",
+        usage: "signum auth login --url <url> [--consent] [--client-id <id>] [--no-browser] | --token",
         milestone: "m1",
         description:
-          "The target application uses Entra SSO with no Signum.Rest module, so a browser token " +
-          "handoff is the only viable mechanism. Sign in to the web app, then in the browser " +
-          "console run:\n\n    sessionStorage.getItem(\"authToken\")\n\n" +
+          "By default the browser opens the application's consent page, where you allow signum — " +
+          "possibly with less than your own rights, e.g. a role or some projects only — and it comes " +
+          "back to a listener on 127.0.0.1 (authorization code with PKCE; signum holds no secret). " +
+          "The stored access token renews itself with a refresh token when the App session ends, and " +
+          "`auth logout` revokes it in the application. --consent shows the consent page again to " +
+          "change what you allowed; --client-id names another App than 'signum-cli'. This needs " +
+          "Signum.Authorization.AppGrants in the application, which makes it its own OAuth " +
+          "authorization server.\n\n" +
+          "--token: the browser token handoff, which works against any Signum application. Sign in " +
+          "to the web app, then in the browser console run:\n\n    sessionStorage.getItem(\"authToken\")\n\n" +
           "At a terminal it also prints a one-line console snippet that sends the token to a " +
           "listener on 127.0.0.1, so nothing is copied by hand: run it in any tab of the signed-in " +
           "application. The listener takes the token from that application's origin only, at a " +
           "random path, and closes on the first one. Pasting at the prompt works all the same.\n\n" +
           "At a terminal you are prompted for it and it is not echoed. Piping works too. It is " +
           "never read from an argument, which would leave it in your shell history and the process " +
-          "list — passing one there is refused, not ignored.\n\n" +
-          "--with-token is optional while the handoff is the only mechanism this application " +
-          "supports; it becomes how you choose one when others exist.",
-        flags: [{ name: "with-token", summary: "Browser-handoff token (optional; the only mechanism today)" }],
+          "list — passing one there is refused, not ignored.",
+        flags: [
+          { name: "token", summary: "Browser token handoff instead of the browser login (any Signum application)" },
+          { name: "with-token", summary: "Older name of --token" },
+          { name: "web", summary: "The browser login, which is the default (needs Signum.Authorization.AppGrants)" },
+          { name: "consent", summary: "Show the consent page even if signum was allowed before, to change it" },
+          { name: "client-id", arg: "<id>", summary: "The App registered for signum (default: signum-cli)" },
+          { name: "no-browser", summary: "Only print the address to open, e.g. in a browser on another machine" },
+        ],
         examples: [
           "signum auth login --url https://app.example",
-          "signum auth login --url https://app.example --with-token < token.txt",
-          'printf %s "$TOKEN" | signum auth login --url https://app.example --with-token',
+          "signum auth login --url https://app.example --consent",
+          "signum auth login --url https://app.example --token",
+          "signum auth login --url https://app.example --token < token.txt",
+          'printf %s "$TOKEN" | signum auth login --url https://app.example --token',
         ],
       },
       {
@@ -201,9 +215,11 @@ export const COMMANDS: CommandSpec[] = [
         description:
           "Credentials are stored per target. Without --url or -i this removes the default " +
           "target's (the most recent login); --all removes every one.\n\n" +
-          "Local only. Signum does not revoke issued tokens: api/auth/logout clears a cookie " +
-          "and performs no revocation, so the token stays valid server-side until the user's " +
-          "password hash or state changes.",
+          "A browser-handoff token is forgotten locally only. Signum does not revoke issued tokens: " +
+          "api/auth/logout clears a cookie and performs no revocation, so the token stays valid " +
+          "server-side until the user's password hash or state changes.\n\n" +
+          "A browser login is revoked in the application first (OAuth token revocation), which " +
+          "ends the App Grant: its tokens stop working there too.",
         flags: [{ name: "all", summary: "Remove the stored credential for every target" }],
         examples: ["signum auth logout", "signum auth logout --url https://app.example", "signum auth logout --all"],
       },
@@ -728,12 +744,17 @@ export const TOPICS: Record<string, string> = {
   auth: [
     "AUTHENTICATION",
     "",
-    "  The target application uses Entra SSO and has no Signum.Rest module, which leaves",
-    "  exactly one viable mechanism: hand over a bearer token from a browser session.",
+    "  signum auth login --url <url>",
+    "",
+    "  opens the application's consent page in your browser: you allow signum, possibly with",
+    "  less than your own rights, and the token comes back by itself. It renews itself, and",
+    "  `signum auth logout` revokes it. This needs Signum.Authorization.AppGrants.",
+    "",
+    "  Without it, hand over a bearer token from a browser session:",
     "",
     "    1. Sign in to the web application in your browser.",
     "    2. In the browser console:  sessionStorage.getItem(\"authToken\")",
-    "    3. signum auth login --url <url> --with-token   (paste, or pipe from stdin)",
+    "    3. signum auth login --url <url> --token   (paste, or pipe from stdin)",
     "",
     "  The token is read from stdin only, never from a command-line argument.",
     "",

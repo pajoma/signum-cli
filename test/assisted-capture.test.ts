@@ -58,7 +58,7 @@ async function login(browser: (address: string) => Promise<void>, paste?: string
       if (paste !== undefined) setTimeout(() => resolve(paste), 50);
     }),
   };
-  const running = run(["auth", "login", "--url", url], io);
+  const running = run(["auth", "login", "--url", url, "--token"], io);
   void shown.then(browser);
   try {
     return { code: await running, err, withdrawn };

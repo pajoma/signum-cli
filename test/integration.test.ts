@@ -901,8 +901,8 @@ describe("credentials per target (REQ-001)", () => {
   const procEnv = (dir: string) => envOf(dir) as unknown as NodeJS.ProcessEnv;
   async function loginBoth(): Promise<string> {
     const dir = mkdtempSync(join(tmpdir(), "signum-multi-"));
-    expect((await cli(["auth", "login", "--url", baseUrl], { env: envOf(dir), stdin: GOOD_TOKEN })).code).toBe(ExitCode.Ok);
-    expect((await cli(["auth", "login", "--url", otherUrl], { env: envOf(dir), stdin: B_TOKEN })).code).toBe(ExitCode.Ok);
+    expect((await cli(["auth", "login", "--url", baseUrl, "--token"], { env: envOf(dir), stdin: GOOD_TOKEN })).code).toBe(ExitCode.Ok);
+    expect((await cli(["auth", "login", "--url", otherUrl, "--token"], { env: envOf(dir), stdin: B_TOKEN })).code).toBe(ExitCode.Ok);
     return dir;
   }
 
@@ -926,7 +926,7 @@ describe("credentials per target (REQ-001)", () => {
 
   it("never sends one application's token to another", async () => {
     const dir = mkdtempSync(join(tmpdir(), "signum-multi-"));
-    await cli(["auth", "login", "--url", baseUrl], { env: envOf(dir), stdin: GOOD_TOKEN });
+    await cli(["auth", "login", "--url", baseUrl, "--token"], { env: envOf(dir), stdin: GOOD_TOKEN });
     seenByOther.length = 0;
     const r = await cli(["auth", "status", "--url", otherUrl, "--json"], { env: envOf(dir) });
     expect(r.code).toBe(ExitCode.NotAuthenticated);
@@ -960,7 +960,7 @@ describe("credentials per target (REQ-001)", () => {
     const dir = mkdtempSync(join(tmpdir(), "signum-legacy-"));
     writeFileSync(join(dir, "credential.json"), JSON.stringify({ url: baseUrl, token: GOOD_TOKEN, source: "browser-handoff", savedAt: "2026-01-01T00:00:00Z" }));
     expect((await cli(["get", "Order", "42", "--json"], { env: envOf(dir), tty: true })).code).toBe(ExitCode.Ok);
-    await cli(["auth", "login", "--url", otherUrl], { env: envOf(dir), stdin: B_TOKEN });
+    await cli(["auth", "login", "--url", otherUrl, "--token"], { env: envOf(dir), stdin: B_TOKEN });
     expect(loadCredential(baseUrl, procEnv(dir))!.credential.token).toBe(GOOD_TOKEN);
     expect(loadCredential(otherUrl, procEnv(dir))!.credential.token).toBe(B_TOKEN);
     rmSync(dir, { recursive: true, force: true });
@@ -2655,8 +2655,8 @@ describe("named instances (REQ-001)", () => {
     expect(r.code).toBe(ExitCode.NotAuthenticated);
     expect(r.err).toContain("signum -i local auth login");
     expect(r.err).not.toContain("--url");
-    const login = await cli(["auth", "login", "-i", "local"], { env, tty: true });
-    expect(login.err).toContain("signum -i local auth login < token.txt");
+    const login = await cli(["auth", "login", "-i", "local", "--token"], { env, tty: true });
+    expect(login.err).toContain("signum -i local auth login --token < token.txt");
     rmSync(d, { recursive: true, force: true });
   });
 
@@ -2872,8 +2872,8 @@ describe("a failed re-login keeps the working credential (AC-12.10)", () => {
   it("validates the new token before replacing the stored one", async () => {
     const dir = mkdtempSync(join(tmpdir(), "signum-relogin-"));
     const env = { SIGNUM_CONFIG_DIR: dir };
-    expect((await cli(["auth", "login", "--url", baseUrl], { env, stdin: GOOD_TOKEN })).code).toBe(ExitCode.Ok);
-    const bad = await cli(["auth", "login", "--url", baseUrl], { env, stdin: "not-a-real-token" });
+    expect((await cli(["auth", "login", "--url", baseUrl, "--token"], { env, stdin: GOOD_TOKEN })).code).toBe(ExitCode.Ok);
+    const bad = await cli(["auth", "login", "--url", baseUrl, "--token"], { env, stdin: "not-a-real-token" });
     expect(bad.code).toBe(ExitCode.NotAuthenticated);
     expect(loadCredential(baseUrl, env as unknown as NodeJS.ProcessEnv)!.credential.token).toBe(GOOD_TOKEN);
     expect((await cli(["auth", "status", "--json"], { env })).code).toBe(ExitCode.Ok);

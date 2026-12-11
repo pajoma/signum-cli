@@ -16,10 +16,11 @@ import {
 import { authHeaderFor, DEFAULT_AUTH_HEADER, instanceForUrl, listInstances, resolveInstance, validateUrl } from "../core/instances.ts";
 import { normalizeUrl } from "../core/text.ts";
 import { appVersionFrom, Explained, SignumHttp } from "../core/http.ts";
-import { flag } from "../core/ctx.ts";
+import { flag, opt } from "../core/ctx.ts";
 import { explainSink, resolveTarget } from "../core/target.ts";
 import { handoffInstructions, loginCommand } from "../core/handoff.ts";
 import { listenForToken } from "../core/capture.ts";
+import { DEFAULT_CLIENT_ID, discover, openBrowser, revokeGrant, startLoopbackLogin, type GrantTokens } from "../core/oauth.ts";
 
 /** Generic form, for error hints where no target URL is known (`auth status` on a fresh install). */
 
@@ -66,15 +67,16 @@ async function login(ctx: Ctx): Promise<ExitCode> {
   const url = ctx.named;
   if (url === undefined) {
     throw new UsageError("--url is required to log in", {
-      hint: "signum auth login --url https://app.example --with-token",
+      hint: "signum auth login --url https://app.example",
     });
   }
-  const handoff = handoffInstructions(url, ctx.args.flags.instance);
 
-  // A token given as an ARGUMENT is refused, loudly. `--with-token` is boolean, so a value after it
+  // A token given as an ARGUMENT is refused, loudly. `--token` is boolean, so a value after it
   // lands in positionals — where login ignored it, prompted anyway, and said nothing. The user's
   // token was then sitting in their shell history and their process list for no benefit at all,
-  // which is the precise failure AC-12.1 exists to prevent.
+  // which is the precise failure AC-12.1 exists to prevent. Checked before choosing the mechanism, so
+  // a token typed after a bare `auth login` is refused as well, not silently dropped by the browser login.
+  const tokenLogin = loginCommand(url, ctx.args.flags.instance) + " --token";
   const stray = ctx.args.positionals[1];
   if (stray !== undefined) {
     throw new UsageError("the token must not be passed as an argument", {
@@ -83,19 +85,19 @@ async function login(ctx: Ctx): Promise<ExitCode> {
         "compromised: obtain a fresh one and clear the entry (`history -d`, or your shell's\n" +
         "equivalent).\n\n" +
         "Run the command WITHOUT the token and paste it at the prompt, or pipe it:\n" +
-        "  " + loginCommand(url, ctx.args.flags.instance) + "\n" +
-        '  printf %s "$TOKEN" | ' + loginCommand(url, ctx.args.flags.instance) + "\n",
+        "  " + tokenLogin + "\n" +
+        '  printf %s "$TOKEN" | ' + tokenLogin + "\n",
     });
   }
 
-  // `--with-token` is accepted but NOT required. The browser handoff is the only mechanism this
-  // application supports (ADR 0004 Decision 4), so demanding a flag that selects the only option is
-  // ceremony — and it made `signum auth login --url …`, the obvious command, fail with an error
-  // telling the user to add something that changes nothing.
-  //
-  // The flag stays meaningful for later: once REQ-004's `--web` or REQ-002's API keys exist, `auth
-  // login` will have a mechanism to choose and this becomes how you choose it.
-  void flag(ctx, "with-token");
+  // The browser login (STORY-01) is the default: nothing to copy, the user chooses what signum may do,
+  // the token renews itself and logout revokes it. It needs Signum.Authorization.AppGrants; without it,
+  // `--token` is the browser handoff (STORY-12), which works against any Signum application.
+  // `--with-token` is its older name. `--web` is accepted, and says the default out loud.
+  const handoffLogin = flag(ctx, "token") || flag(ctx, "with-token");
+  if (handoffLogin && flag(ctx, "web")) throw new UsageError("--token and --web are two ways to log in: choose one");
+  if (!handoffLogin) return await webLogin(ctx, url);
+  const handoff = handoffInstructions(url, ctx.args.flags.instance);
 
   // Never an argument, which would leak into shell history and the process list (AC-12.1). But
   // "not an argument" does not have to mean "not typed": a hidden read from the terminal keeps the
@@ -238,6 +240,73 @@ async function login(ctx: Ctx): Promise<ExitCode> {
   return ExitCode.Ok;
 }
 
+/**
+ * `auth login --web` (STORY-01): the application's own consent page in the browser, then an App Grant —
+ * an access token limited to what the user allowed, and a refresh token that renews it (`core/oauth.ts`).
+ * Nothing is typed or pasted, and `auth logout` can end it server-side.
+ */
+async function webLogin(ctx: Ctx, url: string): Promise<ExitCode> {
+  if (ctx.args.flags.explain) {
+    throw new UsageError("--explain cannot show a browser login", { hint: "Run it without --explain; it stores nothing until you allow it." });
+  }
+  const clientId = opt(ctx, "client-id") ?? DEFAULT_CLIENT_ID;
+  const server = await discover(url, ctx.args.flags.timeoutMs);
+  const flow = startLoopbackLogin(server, { clientId, consent: flag(ctx, "consent") });
+
+  let tokens: GrantTokens;
+  try {
+    const opened = !flag(ctx, "no-browser") && (ctx.io.openUrl ?? openBrowser)(flow.authorizeUrl);
+    // Always printed (AC-01.9): the browser may not open, or may be on another screen
+    ctx.io.err(
+      (opened ? "Opening your browser to allow signum in the application.\nIf it does not open, visit:\n"
+        : "Open this address in your browser to allow signum in the application:\n") +
+      `  ${flow.authorizeUrl}\n\nWaiting for the browser…\n`,
+    );
+    tokens = await flow.tokens;
+  } finally {
+    flow.close();
+  }
+
+  // Who the Grant acts as, which also proves the token works before it is stored (AC-12.3)
+  let rotated: string | undefined;
+  const http = new SignumHttp({
+    baseUrl: url,
+    token: tokens.accessToken,
+    authHeader: authHeaderFor(url, ctx.io.env),
+    timeoutMs: ctx.args.flags.timeoutMs,
+    trace: ctx.args.flags.verbose ? (l) => ctx.io.err(l) : undefined,
+    onTokenRotated: (fresh) => { rotated = fresh; },
+    env: ctx.io.env,
+  });
+  const user = (await http.request<unknown>({ method: "GET", path: "api/auth/currentUser" })).body;
+  const name = userName(user) ?? "(unknown)";
+
+  const path = saveCredential(
+    {
+      url,
+      token: rotated ?? tokens.accessToken,
+      source: "app-grant",
+      savedAt: new Date().toISOString(),
+      clientId,
+      ...(tokens.refreshToken !== undefined ? { refreshToken: tokens.refreshToken } : {}),
+    },
+    ctx.io.env,
+  );
+
+  if (ctx.format === "json" || ctx.format === "ndjson") {
+    renderDocument({ url, user: name, clientId, storedAt: path, refreshable: tokens.refreshToken !== undefined }, { format: ctx.format, write: ctx.io.out });
+  } else {
+    ctx.io.out(`Logged in to ${url} as ${name}, through the App '${clientId}'\n`);
+    ctx.io.err(`Credential stored at ${path}.\n`);
+    ctx.io.err(
+      "The App never gets more rights than you, and may get fewer: what you allowed on the consent page.\n" +
+      (tokens.refreshToken !== undefined ? "The token renews itself when the App session ends. " : "") +
+      "`signum auth logout` revokes the access.\n",
+    );
+  }
+  return ExitCode.Ok;
+}
+
 function userName(user: unknown): string | undefined {
   if (user === null || typeof user !== "object") return undefined;
   const u = user as Record<string, unknown>;
@@ -324,6 +393,9 @@ async function status(ctx: Ctx): Promise<ExitCode> {
     instance: url !== undefined ? instanceForUrl(url, ctx.io.env) ?? null : null,
     // An ambient SIGNUM_TOKEN outranks a stored one (see resolveTarget), so say which is in play.
     credential: hasEnvToken ? "environment" : stored !== undefined ? "stored" : "none",
+    // How the stored one was obtained: a browser handoff, or an App Grant from `login --web` (and for which App)
+    mechanism: !hasEnvToken && stored !== undefined ? stored.credential.source : null,
+    clientId: !hasEnvToken && stored?.credential.source === "app-grant" ? stored.credential.clientId ?? DEFAULT_CLIENT_ID : null,
     // A token is NEVER printed, not even truncated (AC-06.3).
     authenticated: false as boolean,
     user: null as string | null,
@@ -345,7 +417,7 @@ async function status(ctx: Ctx): Promise<ExitCode> {
       if (hasEnvToken) ctx.io.out("SIGNUM_TOKEN is set, but no target URL is — pass --url or set SIGNUM_URL.\n");
       renderProfiles(ctx, known);
       if (known.length > 0) ctx.io.out("\nPick one with -i <instance>, or make it the default: signum auth switch <instance>\n");
-      else ctx.io.out("\n" + handoffInstructions() + "\n");
+      else ctx.io.out("\nLog in in the browser:  signum auth login --url <url>\nOr, without Signum.Authorization.AppGrants, hand over a token.\n" + handoffInstructions() + "\n");
     }
     return ExitCode.NotAuthenticated;
   }
@@ -397,7 +469,10 @@ async function status(ctx: Ctx): Promise<ExitCode> {
     ctx.io.out(
       target.tokenSource === "environment"
         ? "Credential    SIGNUM_TOKEN (environment; not persisted, not rotated)\n"
-        : `Credential    stored (browser handoff, ${stored?.credential.savedAt ?? "unknown"})\n`,
+        : stored?.credential.source === "app-grant"
+          ? `Credential    stored (App Grant for '${stored.credential.clientId ?? DEFAULT_CLIENT_ID}', ${stored.credential.savedAt}` +
+            `${stored.credential.refreshToken !== undefined ? ", renews itself" : ""})\n`
+          : `Credential    stored (browser handoff, ${stored?.credential.savedAt ?? "unknown"})\n`,
     );
     if (stored?.credential.rotatedAt !== undefined) {
       ctx.io.out(`Rotated       ${stored.credential.rotatedAt}\n`);
@@ -418,7 +493,9 @@ async function status(ctx: Ctx): Promise<ExitCode> {
     }
     renderProfiles(ctx, known);
     // The one credential is a single point of failure; say so (AC-12.13).
-    ctx.io.err("\nThis token is the only credential for this application (no Signum.Rest, no password).\n");
+    if (stored?.credential.source !== "app-grant" || target.tokenSource === "environment") {
+      ctx.io.err("\nThis token is the only credential for this application (no Signum.Rest, no password).\n");
+    }
     if (target.tokenSource === "environment") {
       ctx.io.err(
         "SIGNUM_TOKEN is ambient: it is never written to disk, and a server-side rotation cannot\n" +
@@ -438,20 +515,33 @@ async function status(ctx: Ctx): Promise<ExitCode> {
   return report.authenticated ? ExitCode.Ok : ExitCode.NotAuthenticated;
 }
 
-function logout(ctx: Ctx): ExitCode {
-  let removed: string[];
-  if (flag(ctx, "all")) {
-    removed = deleteAllCredentials(ctx.io.env);
-  } else {
-    // The named target, else the default one — the credential a bare command would have used.
-    const url = ctx.target;
-    removed = url !== undefined && deleteCredential(url, ctx.io.env) ? [url] : [];
+async function logout(ctx: Ctx): Promise<ExitCode> {
+  // The named target, else the default one — the credential a bare command would have used.
+  const targets = flag(ctx, "all") ? storedCredentialUrls(ctx.io.env) : ctx.target !== undefined ? [ctx.target] : [];
+
+  // An App Grant (`login --web`) can be ended server-side: revoking its refresh token revokes the Grant.
+  // Done before the credential is forgotten, and reported if it fails — the credential goes either way.
+  let handoffRemoved = false;
+  for (const url of targets) {
+    const credential = loadCredential(url, ctx.io.env)?.credential;
+    if (credential === undefined) continue;
+    if (credential.source !== "app-grant" || credential.refreshToken === undefined) {
+      handoffRemoved = true;
+      continue;
+    }
+    const failure = await revokeGrant(url, credential.clientId ?? DEFAULT_CLIENT_ID, credential.refreshToken, ctx.args.flags.timeoutMs);
+    if (failure === undefined) ctx.io.out(`Access of '${credential.clientId ?? DEFAULT_CLIENT_ID}' revoked in ${url}.\n`);
+    else ctx.io.err(`warning: could not revoke the access in ${url} (${failure}); revoke the Grant in the application.\n`);
   }
+
+  const removed = flag(ctx, "all")
+    ? deleteAllCredentials(ctx.io.env)
+    : targets.filter((url) => deleteCredential(url, ctx.io.env));
   if (removed.length === 0) ctx.io.out("No stored credential.\n");
   for (const url of removed) ctx.io.out(`Credential removed for ${url}.\n`);
   const remaining = storedCredentialUrls(ctx.io.env);
   if (remaining.length > 0) ctx.io.err(`Still stored: ${remaining.join(", ")}. Use --all to remove every one.\n`);
-  if (removed.length > 0) {
+  if (handoffRemoved) {
     // Be honest: api/auth/logout clears a cookie and performs no token revocation (AC-07.2).
     ctx.io.err(
       "Note: this is local only. Signum does not revoke issued tokens, so the token remains\n" +
@@ -467,7 +557,7 @@ export async function runAuth(ctx: Ctx): Promise<ExitCode> {
     case "login":  return await login(ctx);
     case "status":
     case "whoami": return await status(ctx); // REQ-007 names both
-    case "logout": return logout(ctx);
+    case "logout": return await logout(ctx);
     case "switch": return switchTarget(ctx);
     case undefined:
       throw new UsageError("`auth` needs a subcommand", { hint: "Run `signum auth --help`." });

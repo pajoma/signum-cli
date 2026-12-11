@@ -19,7 +19,8 @@ Measured: 91 MB, 24 ms startup, and all five release targets cross-compiled from
 
 ```
 signum --url https://your-app types                  # explore; entities may need a login
-signum auth login --url https://your-app --with-token
+signum auth login --url https://your-app             # in the browser (needs Signum.Authorization.AppGrants)
+signum auth login --url https://your-app --token     # or hand over a token from a browser session
 signum auth status                                   # who am I, against what
 signum queries                                       # what can I query?
 signum explain Order.Entity.Customer                 # walk the query-token schema

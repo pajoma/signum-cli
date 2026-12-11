@@ -1,9 +1,9 @@
 /**
  * The browser token handoff instructions (AC-12.2), in one place.
  *
- * Shown by `auth login` and `auth status`, and by any command whose stored token stops working
- * (AC-12.11). The token handoff is the only mechanism the target application supports (ADR 0004
- * Decision 4), so these never mention a password or API key.
+ * Shown by `auth login --token` and `auth status`, and by any command whose stored token stops working
+ * (AC-12.11). The browser login (`auth login`, STORY-01) needs Signum.Authorization.AppGrants; the
+ * handoff works against any Signum application. These never mention a password or API key.
  */
 
 /**
@@ -20,12 +20,13 @@ export function handoffInstructions(url?: string, instance?: string): string {
 
 /** The handoff steps around a login command already worded for its target. */
 export function handoffSteps(login: string): string {
+  const token = `${login} --token`;
   return [
     "To obtain a token:",
     "  1. Sign in to the web application in your browser.",
     '  2. Open the browser console and run:  sessionStorage.getItem("authToken")',
     "  3. Pipe the value in:",
-    `       ${login} < token.txt`,
-    `       printf %s "$TOKEN" | ${login}`,
+    `       ${token} < token.txt`,
+    `       printf %s "$TOKEN" | ${token}`,
   ].join("\n");
 }

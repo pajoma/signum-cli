@@ -21,10 +21,15 @@ import { normalizeUrl } from "./text.ts";
 export interface StoredCredential {
   url: string;
   token: string;
-  /** How the credential was obtained; informational. */
-  source: "browser-handoff";
+  /**
+   * How the credential was obtained. `app-grant` (`auth login --web`) also holds the refresh token that
+   * renews the access token, and the App it was issued to: both are needed to refresh and to revoke.
+   */
+  source: "browser-handoff" | "app-grant";
   savedAt: string;
   rotatedAt?: string;
+  refreshToken?: string;
+  clientId?: string;
 }
 
 interface CredentialsFile {
@@ -45,9 +50,11 @@ function asCredential(v: unknown): StoredCredential | undefined {
   return {
     url: c.url,
     token: c.token,
-    source: "browser-handoff",
+    source: c.source === "app-grant" ? "app-grant" : "browser-handoff",
     savedAt: c.savedAt ?? "unknown",
     ...(c.rotatedAt !== undefined ? { rotatedAt: c.rotatedAt } : {}),
+    ...(typeof c.refreshToken === "string" ? { refreshToken: c.refreshToken } : {}),
+    ...(typeof c.clientId === "string" ? { clientId: c.clientId } : {}),
   };
 }
 
@@ -218,4 +225,22 @@ export function rotateCredential(url: string, token: string, env?: NodeJS.Proces
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
   }
+}
+
+/**
+ * Store the tokens of a refreshed App Grant (`auth login --web`): the access token, and the refresh token
+ * when the server issued a new one (rolling refresh tokens), which replaces the old one for good.
+ */
+export function refreshCredential(url: string, token: string, refreshToken: string | undefined, env?: NodeJS.ProcessEnv): void {
+  const file = readFile(env);
+  const key = normalizeUrl(url);
+  const existing = file.credentials[key];
+  if (existing === undefined) throw new Error(`no stored credential for ${url} to refresh`);
+  file.credentials[key] = {
+    ...existing,
+    token,
+    ...(refreshToken !== undefined ? { refreshToken } : {}),
+    rotatedAt: new Date().toISOString(),
+  };
+  writeFile(file, env);
 }

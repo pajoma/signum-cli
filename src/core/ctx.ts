@@ -28,6 +28,11 @@ export interface Io {
    */
   prompt?: ((question: string, opts?: { hidden?: boolean; signal?: AbortSignal }) => Promise<string>) | undefined;
   /**
+   * Open a URL in the system browser (`auth login --web`); false when it could not. Absent means the real
+   * browser (`oauth.ts` `openBrowser`); a test plays the browser here instead.
+   */
+  openUrl?: ((url: string) => boolean) | undefined;
+  /**
    * Run `handler` on the caller's interrupt (Ctrl-C) instead of dying at once, until the returned
    * function is called. For a request whose server keeps working: what it already did must still be
    * reported and logged (AC-45.6). Absent where nothing can interrupt.

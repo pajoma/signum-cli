@@ -281,7 +281,7 @@ to distinguish "retry might help" from "stop".
 
 ```bash
 # ── m1: read-only ────────────────────────────────────────────────
-signum auth login --with-token < token.txt
+signum auth login --token < token.txt
 signum auth status
 
 signum types                                  # what does this app have?
@@ -363,7 +363,7 @@ Everything m1 needs, and nothing more:
 signum help [<topic>]               # topics: filter, tokens, output, exit-codes, auth, …
 signum <any command> --help         # static; dynamic where a Type/queryKey is named
 signum version
-signum auth login --with-token | --url <url>
+signum auth login --url <url> [--token]
 signum auth status
 signum types
 signum queries

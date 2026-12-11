@@ -148,40 +148,55 @@ describe("auth login prompts instead of refusing at a terminal", () => {
   });
 });
 
-describe("auth login: --with-token is optional, and a token argument is refused", () => {
-  it("prompts when --with-token is omitted entirely", async () => {
-    // `signum auth login --url …` is the obvious command. It used to fail with "--with-token is
-    // required" — an error telling the user to add a flag that selects the only available mechanism.
+describe("auth login: the browser login by default, --token for the handoff, and a token argument is refused", () => {
+  it("a bare login is the browser login (STORY-01), not the token handoff", async () => {
     const dir = mkdtempSync(join(tmpdir(), "signum-ua-wt-"));
     const r = await cli(["auth", "login", "--url", "http://127.0.0.1:1"], {
       env: { SIGNUM_CONFIG_DIR: dir }, answers: ["some-token"],
     });
-    expect(r.err).not.toContain("--with-token is required");
-    // Transport failure proves the token was collected and used.
+    // It looks for the authorization server first: unreachable here, so a transport failure — and no prompt
     expect(r.code).toBe(ExitCode.Transport);
+    expect(r.err).not.toContain("Enter the token");
     rmSync(dir, { recursive: true, force: true });
   });
 
   it("REFUSES a token passed as an argument, and says it is compromised", async () => {
-    // `--with-token` is boolean, so a value after it became a positional: login ignored it, prompted
+    // `--token` is boolean, so a value after it became a positional: login ignored it, prompted
     // anyway, and said nothing — leaving the token in shell history for no benefit. That is exactly
     // the leak AC-12.1 exists to prevent.
-    const r = await cli(["auth", "login", "--url", "http://127.0.0.1:1", "--with-token", "my-token"], {
+    const r = await cli(["auth", "login", "--url", "http://127.0.0.1:1", "--token", "my-token"], {
       answers: ["ignored"],
     });
     expect(r.code).toBe(ExitCode.Usage);
     expect(r.err).toContain("must not be passed as an argument");
     expect(r.err).toContain("shell history");
     expect(r.err).toContain("compromised");
+    expect(r.err).toContain("--token");
   });
 
-  it("still accepts --with-token, for when other mechanisms exist", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "signum-ua-wt2-"));
-    const r = await cli(["auth", "login", "--url", "http://127.0.0.1:1", "--with-token"], {
-      env: { SIGNUM_CONFIG_DIR: dir }, answers: ["some-token"],
-    });
-    expect(r.code).toBe(ExitCode.Transport);
-    rmSync(dir, { recursive: true, force: true });
+  it("refuses a token argument after a bare login too, rather than dropping it for the browser login", async () => {
+    const r = await cli(["auth", "login", "--url", "http://127.0.0.1:1", "my-token"]);
+    expect(r.code).toBe(ExitCode.Usage);
+    expect(r.err).toContain("must not be passed as an argument");
+  });
+
+  it("--token and its older name --with-token both select the handoff", async () => {
+    for (const flag of ["--token", "--with-token"]) {
+      const dir = mkdtempSync(join(tmpdir(), "signum-ua-wt2-"));
+      const r = await cli(["auth", "login", "--url", "http://127.0.0.1:1", flag], {
+        env: { SIGNUM_CONFIG_DIR: dir }, answers: ["some-token"],
+      });
+      // Transport failure on VALIDATION proves the token was collected and used
+      expect(r.code).toBe(ExitCode.Transport);
+      expect(r.err).toContain("Received 10 characters");
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses --token with --web: two ways to log in", async () => {
+    const r = await cli(["auth", "login", "--url", "http://127.0.0.1:1", "--token", "--web"]);
+    expect(r.code).toBe(ExitCode.Usage);
+    expect(r.err).toContain("choose one");
   });
 });
 
@@ -190,7 +205,7 @@ describe("the login preamble tells you where to go (aws login --remote shape)", 
     // A generic "sign in to the web application" block left the reader to work out where. The URL is
     // known, so print it: clickable in most terminals, and unambiguous when several apps exist.
     const dir = mkdtempSync(join(tmpdir(), "signum-ua-pre-"));
-    const r = await cli(["auth", "login", "--url", "https://app.example"], {
+    const r = await cli(["auth", "login", "--url", "https://app.example", "--token"], {
       env: { SIGNUM_CONFIG_DIR: dir }, answers: ["some-token"],
     });
     expect(r.err).toContain("Browser will not be opened automatically");
@@ -203,7 +218,7 @@ describe("the login preamble tells you where to go (aws login --remote shape)", 
     // The token is a long opaque blob; with no echo there is otherwise no signal that it arrived.
     // A count is not a disclosure.
     const dir = mkdtempSync(join(tmpdir(), "signum-ua-pre2-"));
-    const r = await cli(["auth", "login", "--url", "https://app.example"], {
+    const r = await cli(["auth", "login", "--url", "https://app.example", "--token"], {
       env: { SIGNUM_CONFIG_DIR: dir }, answers: ["abcdefghij"],
     });
     expect(r.err).toContain("Received 10 characters");
